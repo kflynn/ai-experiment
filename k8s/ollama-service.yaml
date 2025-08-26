@@ -1,0 +1,18 @@
+# ollama-service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama
+  namespace: ollama
+  labels:
+    app: ollama
+spec:
+  type: ClusterIP
+  selector:
+    app: ollama
+  ports:
+  - port: 80
+    targetPort: 11434
+    protocol: TCP
+    name: api
+  sessionAffinity: None  # Distribute requests evenly

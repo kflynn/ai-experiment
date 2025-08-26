@@ -1,0 +1,13 @@
+# ollama-pvc.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-pvc
+  namespace: ollama
+spec:
+  accessModes:
+    - ReadWriteMany  # Multiple pods can access simultaneously
+  resources:
+    requests:
+      storage: 20Gi  # Adjust based on model sizes
+  storageClassName: llama-storage  # Use SSD for better performance

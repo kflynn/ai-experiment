@@ -1,0 +1,48 @@
+---
+apiVersion: getambassador.io/v3alpha1
+kind: Mapping
+metadata:
+  name: ai-proxy-gen
+  namespace: ai-proxy
+spec:
+  hostname: "*"
+  prefix: /gen/
+  service: ai-proxy
+  rewrite: /gen/
+  timeout_ms: 0
+---
+apiVersion: getambassador.io/v3alpha1
+kind: Mapping
+metadata:
+  name: ai-proxy-v1
+  namespace: ai-proxy
+spec:
+  hostname: "*"
+  prefix: /v1/
+  service: ai-proxy
+  rewrite: /v1/
+  timeout_ms: 0
+---
+apiVersion: getambassador.io/v3alpha1
+kind: Mapping
+metadata:
+  name: ai-proxy-tags
+  namespace: ai-proxy
+spec:
+  hostname: "*"
+  prefix: /api/tags
+  service: ai-proxy
+  rewrite: /api/tags
+  timeout_ms: 0
+---
+apiVersion: getambassador.io/v3alpha1
+kind: Mapping
+metadata:
+  name: ai-proxy-pull
+  namespace: ai-proxy
+spec:
+  hostname: "*"
+  prefix: /api/pull
+  service: ai-proxy
+  rewrite: /api/pull
+  timeout_ms: 0
