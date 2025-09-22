@@ -19,8 +19,7 @@ spec:
     spec:
       containers:
       - name: ai-proxy
-        # image: docker.io/ai-proxy:latest
-        image: docker.io/dwflynn/ai-proxy:0.0.1
+        image: ghcr.io/kflynn/ai-proxy:latest
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
