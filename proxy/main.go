@@ -9,8 +9,8 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,10 +18,19 @@ import (
 
 // Configuration
 type Config struct {
-	Port         string
-	OllamaURL    string
-	ErrorRate    float64 // Percentage of requests that should return errors (0-100)
-	NotFoundRate float64 // Percentage of errors that should be 404 vs 429
+	lock sync.RWMutex
+
+	Port       string
+	OllamaURL  string
+	ErrorRates map[int]float64 // status code -> error rate (0.0-1.0)
+}
+
+func ConfigFromEnvironment() Config {
+	return Config{
+		Port:       getEnvOrDefault("PORT", "8080"),
+		OllamaURL:  getEnvOrDefault("OLLAMA_URL", "http://ollama.ollama"),
+		ErrorRates: make(map[int]float64),
+	}
 }
 
 // Shared HTTP clients for better concurrency performance
@@ -29,6 +38,62 @@ var (
 	standardClient *http.Client
 	longClient     *http.Client
 )
+
+// SetErrorRate sets the error rate for a specific status code (rate is 0.0-1.0)
+func (config *Config) SetErrorRate(statusCode int, rate float64) {
+	config.lock.Lock()
+	defer config.lock.Unlock()
+
+	if rate <= 0 {
+		log.Printf("Clearing error injection of status code %d", statusCode)
+		delete(config.ErrorRates, statusCode)
+	} else {
+		log.Printf("Setting error injection: status code %d at rate %.2f%%", statusCode, rate*100)
+		config.ErrorRates[statusCode] = rate
+	}
+}
+
+// ErrorRates represents the JSON structure for setting error rates
+type ErrorRates struct {
+	Rates map[string]float64 `json:"rates"` // status code as string -> error rate (0.0-100.0)
+}
+
+// GetErrorRates returns a copy of current error rates
+func (config *Config) GetErrorRates() map[int]float64 {
+	config.lock.RLock()
+	defer config.lock.RUnlock()
+
+	result := make(map[int]float64)
+	for k, v := range config.ErrorRates {
+		result[k] = v
+	}
+	return result
+}
+
+// ShouldReturnError determines if an error should be returned and which status code
+func (config *Config) ShouldReturnError() (bool, int) {
+	config.lock.RLock()
+	defer config.lock.RUnlock()
+
+	if len(config.ErrorRates) == 0 {
+		return false, 0
+	}
+
+	random := rand.Float64()
+	cumulative := 0.0
+
+	for status, rate := range config.ErrorRates {
+		cumulative += rate
+		if random < cumulative {
+			log.Printf("Error injection triggered (%.2f < %.2f): returning status %d", random, cumulative, status)
+			return true, status
+		}
+		random -= rate
+	}
+
+	// If we reach here, no error is returned
+	return false, 0
+}
 
 func init() {
 	// Initialize shared HTTP clients with connection pooling
@@ -50,8 +115,6 @@ func init() {
 		Transport: transport,
 		Timeout:   10 * time.Minute,
 	}
-
-	rand.Seed(time.Now().UnixNano())
 }
 
 // OpenAI API structures
@@ -100,7 +163,7 @@ type ErrorDetails struct {
 }
 
 func main() {
-	config := loadConfig()
+	config := ConfigFromEnvironment()
 
 	// Set Gin mode
 	if os.Getenv("GIN_MODE") == "" {
@@ -119,45 +182,26 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
 
+	// Error rate configuration endpoint
+	r.POST("/api/error", handleErrorConfig(&config))
+	r.GET("/api/error", handleGetErrorConfig(&config))
+
 	// Main proxy endpoint
-	r.POST("/gen/:model", handleGeneration(config))
+	r.POST("/gen/:model", handleGeneration(&config))
 
 	// OpenAI-compatible endpoint
-	r.POST("/v1/chat/completions", handleChatCompletions(config))
+	r.POST("/v1/chat/completions", handleChatCompletions(&config))
 
 	// Ollama-specific endpoints
-	r.GET("/api/tags", handleTags(config))
-	r.POST("/api/pull", handlePull(config))
+	r.GET("/api/tags", handleTags(&config))
+	r.POST("/api/pull", handlePull(&config))
 
 	log.Printf("Starting AI proxy server on port %s", config.Port)
 	log.Printf("Proxying to: %s", config.OllamaURL)
-	log.Printf("Error rate: %.1f%% (%.1f%% 404, %.1f%% 429)",
-		config.ErrorRate,
-		config.ErrorRate*config.NotFoundRate/100,
-		config.ErrorRate*(100-config.NotFoundRate)/100)
 
 	if err := r.Run(":" + config.Port); err != nil {
 		log.Fatal("Failed to start server:", err)
 	}
-}
-
-func loadConfig() Config {
-	config := Config{
-		Port:         getEnvOrDefault("PORT", "8080"),
-		OllamaURL:    getEnvOrDefault("OLLAMA_URL", "http://ollama.ollama"),
-		ErrorRate:    getEnvFloatOrDefault("ERROR_RATE", 10.0),
-		NotFoundRate: getEnvFloatOrDefault("NOT_FOUND_RATE", 50.0),
-	}
-
-	// Validate error rates
-	if config.ErrorRate < 0 || config.ErrorRate > 100 {
-		log.Fatal("ERROR_RATE must be between 0 and 100")
-	}
-	if config.NotFoundRate < 0 || config.NotFoundRate > 100 {
-		log.Fatal("NOT_FOUND_RATE must be between 0 and 100")
-	}
-
-	return config
 }
 
 func getEnvOrDefault(key, defaultValue string) string {
@@ -167,16 +211,68 @@ func getEnvOrDefault(key, defaultValue string) string {
 	return defaultValue
 }
 
-func getEnvFloatOrDefault(key string, defaultValue float64) float64 {
-	if value := os.Getenv(key); value != "" {
-		if f, err := strconv.ParseFloat(value, 64); err == nil {
-			return f
+func handleErrorConfig(config *Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		log.Printf("Request starting: POST /api/error from %s", c.ClientIP())
+
+		var req ErrorRates
+		if err := c.ShouldBindJSON(&req); err != nil {
+			log.Printf("Request completed: POST /api/error - 400 Bad Request (invalid JSON)")
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON format"})
+			return
 		}
+
+		// Convert string status codes to integers and percentages to fractions
+		for statusStr, rate := range req.Rates {
+			// Parse status code
+			var statusCode int
+			if _, err := fmt.Sscanf(statusStr, "%d", &statusCode); err != nil {
+				log.Printf("Request completed: POST /api/error - 400 Bad Request (invalid status code: %s)", statusStr)
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid status code: %s", statusStr)})
+				return
+			}
+
+			// Validate status code range
+			if statusCode < 100 || statusCode >= 600 {
+				log.Printf("Request completed: POST /api/error - 400 Bad Request (status code out of range: %d)", statusCode)
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Status code %d out of valid range (100-599)", statusCode)})
+				return
+			}
+
+			// Validate rate range (0-100%)
+			if rate < 0 || rate > 100 {
+				log.Printf("Request completed: POST /api/error - 400 Bad Request (rate out of range: %f)", rate)
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Error rate %.2f out of valid range (0-100)", rate)})
+				return
+			}
+
+			// Convert percentage to fraction and set
+			config.SetErrorRate(statusCode, rate/100.0)
+		}
+
+		log.Printf("Request completed: POST /api/error - 200 OK")
+		c.JSON(http.StatusOK, gin.H{"message": "Error rates updated successfully"})
 	}
-	return defaultValue
 }
 
-func handleGeneration(config Config) gin.HandlerFunc {
+func handleGetErrorConfig(config *Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		log.Printf("Request starting: GET /api/error from %s", c.ClientIP())
+
+		rates := config.GetErrorRates()
+
+		// Convert back to percentage format with string keys
+		result := make(map[string]float64)
+		for status, rate := range rates {
+			result[fmt.Sprintf("%d", status)] = rate * 100.0
+		}
+
+		log.Printf("Request completed: GET /api/error - 200 OK")
+		c.JSON(http.StatusOK, gin.H{"rates": result})
+	}
+}
+
+func handleGeneration(config *Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		log.Printf("Request starting: POST /api/%s/gen from %s", c.Param("model"), c.ClientIP())
 
@@ -203,9 +299,9 @@ func handleGeneration(config Config) gin.HandlerFunc {
 		}
 
 		// Check if we should return an error
-		if shouldReturnError(config.ErrorRate) {
-			log.Printf("Request completed: POST /api/%s/gen - injected error", model)
-			returnOpenAIError(c, config.NotFoundRate)
+		if shouldError, statusCode := config.ShouldReturnError(); shouldError {
+			log.Printf("Request completed: POST /api/%s/gen - injected error %d", model, statusCode)
+			returnErrorByStatusCode(c, statusCode)
 			return
 		}
 
@@ -229,7 +325,7 @@ func handleGeneration(config Config) gin.HandlerFunc {
 	}
 }
 
-func handleChatCompletions(config Config) gin.HandlerFunc {
+func handleChatCompletions(config *Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		log.Printf("Request starting: POST /v1/chat/completions from %s", c.ClientIP())
 
@@ -273,10 +369,9 @@ func handleChatCompletions(config Config) gin.HandlerFunc {
 		}
 
 		// Check if we should return an error
-		if shouldReturnError(config.ErrorRate) {
-			log.Printf("Request completed: POST /v1/chat/completions - injected error")
-			returnOpenAIError(c, config.NotFoundRate)
-			return
+		if shouldError, statusCode := config.ShouldReturnError(); shouldError {
+			log.Printf("Request completed: POST /v1/chat/completions - injected error %d", statusCode)
+			returnErrorByStatusCode(c, statusCode)
 		}
 
 		// Forward the request directly to Ollama
@@ -299,7 +394,7 @@ func handleChatCompletions(config Config) gin.HandlerFunc {
 	}
 }
 
-func handleTags(config Config) gin.HandlerFunc {
+func handleTags(config *Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		log.Printf("Request starting: GET /api/tags from %s", c.ClientIP())
 
@@ -330,7 +425,7 @@ func handleTags(config Config) gin.HandlerFunc {
 	}
 }
 
-func handlePull(config Config) gin.HandlerFunc {
+func handlePull(config *Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		log.Printf("Request starting: POST /api/pull from %s", c.ClientIP())
 
@@ -367,13 +462,9 @@ func handlePull(config Config) gin.HandlerFunc {
 	}
 }
 
-func shouldReturnError(errorRate float64) bool {
-	return rand.Float64()*100 < errorRate
-}
-
-func returnOpenAIError(c *gin.Context, notFoundRate float64) {
-	if rand.Float64()*100 < notFoundRate {
-		// Return 404 error
+func returnErrorByStatusCode(c *gin.Context, statusCode int) {
+	switch statusCode {
+	case 404:
 		c.JSON(http.StatusNotFound, OpenAIError{
 			Error: ErrorDetails{
 				Message: "Injected proxy error, pretending the model does not exist",
@@ -382,8 +473,7 @@ func returnOpenAIError(c *gin.Context, notFoundRate float64) {
 				Code:    "model_not_found",
 			},
 		})
-	} else {
-		// Return 429 rate limit error
+	case 429:
 		c.Header("Retry-After", "60")
 		c.JSON(http.StatusTooManyRequests, OpenAIError{
 			Error: ErrorDetails{
@@ -391,6 +481,43 @@ func returnOpenAIError(c *gin.Context, notFoundRate float64) {
 				Type:    "rate_limit_error",
 				Param:   nil,
 				Code:    "rate_limit_exceeded",
+			},
+		})
+	case 500:
+		c.JSON(http.StatusInternalServerError, OpenAIError{
+			Error: ErrorDetails{
+				Message: "Injected internal server error",
+				Type:    "server_error",
+				Param:   nil,
+				Code:    "internal_error",
+			},
+		})
+	case 502:
+		c.JSON(http.StatusBadGateway, OpenAIError{
+			Error: ErrorDetails{
+				Message: "Injected bad gateway error",
+				Type:    "server_error",
+				Param:   nil,
+				Code:    "bad_gateway",
+			},
+		})
+	case 503:
+		c.JSON(http.StatusServiceUnavailable, OpenAIError{
+			Error: ErrorDetails{
+				Message: "Injected service unavailable error",
+				Type:    "server_error",
+				Param:   nil,
+				Code:    "service_unavailable",
+			},
+		})
+	default:
+		// For any other status code, return a generic error
+		c.JSON(statusCode, OpenAIError{
+			Error: ErrorDetails{
+				Message: fmt.Sprintf("Injected error with status code %d", statusCode),
+				Type:    "server_error",
+				Param:   nil,
+				Code:    "injected_error",
 			},
 		})
 	}

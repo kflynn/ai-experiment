@@ -10,11 +10,31 @@ import httpx
 import json
 from tqdm import tqdm
 from openai import OpenAI
+from urllib.parse import urlparse
 
 
-def pull_model(host, port, model_name):
+def parse_server_url(server_url):
+    """Parse server URL and return base URL."""
+    if not server_url.startswith(('http://', 'https://')):
+        server_url = 'http://' + server_url
+
+    parsed = urlparse(server_url)
+    host = parsed.hostname or 'localhost'
+    port = parsed.port
+
+    # Set default ports if not specified
+    if port is None:
+        if parsed.scheme == 'https':
+            port = 443
+        else:
+            port = 80
+
+    return f"{parsed.scheme}://{host}:{port}"
+
+
+def pull_model(base_url, model_name):
     """Pull a model from the Ollama server."""
-    url = f"http://{host}:{port}/api/pull"
+    url = f"{base_url}/api/pull"
     data = {"name": model_name}
 
     try:
@@ -83,9 +103,88 @@ def pull_model(host, port, model_name):
         sys.exit(1)
 
 
-def list_models(host, port):
+def set_error_rates(base_url, rates_dict):
+    """Set error rates on the proxy server."""
+    url = f"{base_url}/api/error"
+
+    # Convert int keys to string and ensure rates are floats
+    rates_payload = {str(k): float(v) for k, v in rates_dict.items()}
+    data = {"rates": rates_payload}
+
+    try:
+        response = httpx.post(url, json=data)
+        response.raise_for_status()
+
+        result = response.json()
+        print(f"Error rates updated successfully: {result.get('message', 'Success')}")
+        return True
+
+    except httpx.RequestError as e:
+        print(f"Error setting error rates: {e}", file=sys.stderr)
+        return False
+    except httpx.HTTPStatusError as e:
+        try:
+            error_data = e.response.json()
+            print(f"Error setting error rates: {error_data.get('error', str(e))}", file=sys.stderr)
+        except:
+            print(f"Error setting error rates: HTTP {e.response.status_code}", file=sys.stderr)
+        return False
+
+
+def get_error_rates(base_url):
+    """Get current error rates from the proxy server."""
+    url = f"{base_url}/api/error"
+
+    try:
+        response = httpx.get(url)
+        response.raise_for_status()
+
+        data = response.json()
+        rates = data.get('rates', {})
+
+        if not rates:
+            print("No error rates are currently configured.")
+            return
+
+        print("Current error rates:")
+        for status_str, rate in sorted(rates.items()):
+            status_code = int(status_str)
+            print(f"  HTTP {status_code}: {rate}%")
+
+    except httpx.RequestError as e:
+        print(f"Error getting error rates: {e}", file=sys.stderr)
+        return False
+    except httpx.HTTPStatusError as e:
+        print(f"Error getting error rates: HTTP {e.response.status_code}", file=sys.stderr)
+        return False
+
+
+def clear_error_rates(base_url, status_codes=None):
+    """Clear error rates on the proxy server."""
+    if status_codes is None:
+        # Clear all - first get current rates
+        try:
+            response = httpx.get(f"{base_url}/api/error")
+            response.raise_for_status()
+            data = response.json()
+            current_rates = data.get('rates', {})
+            status_codes = list(current_rates.keys())
+        except Exception as e:
+            print(f"Error retrieving current error rates: {e}", file=sys.stderr)
+            return False
+
+    if not status_codes:
+        print("No error rates to clear.")
+        return True
+
+    # Set all specified rates to 0 to clear them
+    clear_rates = {str(code): 0.0 for code in status_codes}
+    return set_error_rates(base_url, clear_rates)
+
+
+def list_models(base_url):
     """List available models on the server."""
-    url = f"http://{host}:{port}/api/tags"
+    url = f"{base_url}/api/tags"
 
     try:
         response = httpx.get(url)
@@ -126,19 +225,57 @@ def main():
     )
 
     parser.add_argument(
+        "--server",
+        default="localhost:11434",
+        help="Server URL or host:port for the LLM server (default: localhost:11434)"
+    )
+
+    parser.add_argument(
+        "-p", "--pull",
+        metavar="MODEL",
+        help="Pull the specified model from the server"
+    )
+
+    parser.add_argument(
+        "-l", "--list-models",
+        action="store_true",
+        help="List available models on the server"
+    )
+
+    parser.add_argument(
+        "-e", "--error-rates",
+        action="store_true",
+        help="Get current error rates from the proxy server"
+    )
+
+    parser.add_argument(
+        "-E", "--set-error-rates",
+        action="append",
+        metavar="STATUS:RATE",
+        help="Set error rate for a status code (e.g., --set-error-rate 404:25)"
+    )
+
+    parser.add_argument(
+        "--clear-error-rates",
+        nargs="*",
+        metavar="STATUS",
+        help="Clear error rates for specific status codes, or all if no codes specified"
+    )
+
+    parser.add_argument(
         "prompt",
         nargs="*",
         help="The prompt to send to the LLM (if not provided, will read from stdin)"
     )
 
     parser.add_argument(
-        "--model",
-        default="tinyllama",
-        help="Model name to use (default: tinyllama)"
+        "-m", "--model",
+        default="gemma3:270m",
+        help="Model name to use (default: gemma3:270m)"
     )
 
     parser.add_argument(
-        "--temperature",
+        "-t", "--temperature",
         type=float,
         default=0.7,
         help="Temperature for response generation (default: 0.7)"
@@ -162,40 +299,62 @@ def main():
         help="Stream the response token by token"
     )
 
-    parser.add_argument(
-        "--port",
-        type=int,
-        default=11434,
-        help="Port number for the LLM server (default: 11434)"
-    )
-
-    parser.add_argument(
-        "--host",
-        default="localhost",
-        help="Host for the LLM server (default: localhost)"
-    )
-
-    parser.add_argument(
-        "-p", "--pull",
-        metavar="MODEL",
-        help="Pull the specified model from the server"
-    )
-
-    parser.add_argument(
-        "-l", "--list-models",
-        action="store_true",
-        help="List available models on the server"
-    )
-
     args = parser.parse_args()
+
+    # Parse server URL once
+    base_url = parse_server_url(args.server)
+
+    # Handle error management commands
+    if args.error_rates:
+        get_error_rates(base_url)
+        return
+
+    if args.clear_error_rates is not None:
+        # If --clear-error-rates was used without arguments, clear all
+        if len(args.clear_error_rates) == 0:
+            clear_error_rates(base_url)
+        else:
+            # Clear specific status codes
+            clear_error_rates(base_url, args.clear_error_rates)
+        return
+
+    if args.set_error_rates:
+        # Parse and set error rates
+        rates_dict = {}
+        for rate_spec in args.set_error_rates:
+            try:
+                status_str, rate_str = rate_spec.split(':', 1)
+                status_code = int(status_str)
+                rate = float(rate_str)
+
+                if status_code < 100 or status_code >= 600:
+                    print(f"Error: Status code {status_code} out of valid range (100-599)", file=sys.stderr)
+                    sys.exit(1)
+
+                if rate < 0 or rate > 100:
+                    print(f"Error: Rate {rate} out of valid range (0-100)", file=sys.stderr)
+                    sys.exit(1)
+
+                rates_dict[status_code] = rate
+
+            except ValueError:
+                print(f"Error: Invalid format '{rate_spec}'. Use STATUS:RATE (e.g., 404:25.0)", file=sys.stderr)
+                sys.exit(1)
+
+        if rates_dict:
+            if set_error_rates(base_url, rates_dict):
+                print(f"Successfully set error rates: {rates_dict}")
+            else:
+                sys.exit(1)
+        return
 
     # Handle model management commands
     if args.pull:
-        pull_model(args.host, args.port, args.pull)
+        pull_model(base_url, args.pull)
         return
 
     if args.list_models:
-        list_models(args.host, args.port)
+        list_models(base_url)
         return
 
     # Get the prompt
@@ -212,7 +371,7 @@ def main():
 
     # Initialize OpenAI client for local server
     client = OpenAI(
-        base_url=f"http://{args.host}:{args.port}/v1",
+        base_url=f"{base_url}/v1",
         api_key="not-needed"  # Local servers often don't require real API keys
     )
 
