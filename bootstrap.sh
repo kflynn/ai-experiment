@@ -2,7 +2,7 @@
 
 set -x
 
-k3d cluster delete ffs
+k3d cluster delete ai
 
 # If you really want to clean things out...
 if [ "$1" == "--rm" ]; then
@@ -10,11 +10,11 @@ if [ "$1" == "--rm" ]; then
     rm -rf k8s/storage-dir/*
 fi
 
-k3d cluster create ffs \
+k3d cluster create ai \
     --no-lb --k3s-arg --disable=traefik@server:0 \
     --volume $(pwd)/storage-dir:/tmp/storage-dir
 
-# k3d image load -c ffs docker.io/ai-proxy:latest
+k3d image load -c ai ghcr.io/kflynn/ai-proxy:latest
 
 kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.3.0/standard-install.yaml
 linkerd install --crds | kubectl apply -f -
