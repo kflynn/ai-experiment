@@ -44,7 +44,7 @@ metadata:
   labels:
     app: ai-proxy
 spec:
-  type: ClusterIP
+  type: LoadBalancer
   selector:
     app: ai-proxy
   ports:

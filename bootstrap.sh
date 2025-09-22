@@ -40,18 +40,3 @@ kubectl apply -f k8s/ai-proxy.yaml
 kubectl rollout status -n ai-proxy deploy
 
 kubectl get svc -n ai-proxy
-
-kubectl create ns emissary
-kubectl annotate ns emissary "linkerd.io/inject=enabled"
-
-helm install emissary-crds --namespace emissary \
-     oci://ghcr.io/emissary-ingress/emissary-crds-chart --version=0.0.0-test
-
-helm install emissary --namespace emissary \
-     --set fullnameOverride=emissary \
-     --set replicaCount=1 \
-     oci://ghcr.io/emissary-ingress/emissary-chart --version=0.0.0-test
-
-kubectl rollout restart -n emissary deploy
-
-kubectl apply -f emissary
