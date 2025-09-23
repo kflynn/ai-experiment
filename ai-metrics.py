@@ -139,6 +139,12 @@ def get_metrics(deployment, namespace, context=None):
 
             http_status = labels.get("http_status", "unknown")
 
+            if http_status == "":
+                error = labels.get("error", "unknown")
+
+                if error != "unknown":
+                    http_status = error
+
             target_metrics.add_status(http_status, int(value))
         elif metric_name == "response_latency_ms_bucket":
             direction = labels.get("direction", "unknown")
