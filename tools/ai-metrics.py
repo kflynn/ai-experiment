@@ -25,33 +25,6 @@ interesting_metrics = [
 reInterestingMetric = re.compile(r"(" + "|".join(interesting_metrics) + r"){([^}]+)} (\d+(\.\d+)?)$")
 
 
-class Load:
-    def __init__(self, average, low, high):
-        self.average = average
-        self.low = low
-        self.high = high
-
-    def __str__(self):
-        elements = []
-
-        if self.low is not None:
-            elements.append("%.2f <" % self.low)
-
-        elements.append("%.2f" % self.average)
-
-        if self.high is not None:
-            elements.append("< %.2f" % self.high)
-
-        return " ".join(elements)
-
-    def __truediv__(self, scalar):
-        return Load(
-            self.average / scalar if self.average is not None else None,
-            self.low / scalar if self.low is not None else None,
-            self.high / scalar if self.high is not None else None,
-        )
-
-
 class TargetMetrics:
     def __init__(self):
         self.http_statuses = defaultdict(int)
@@ -168,6 +141,9 @@ def print_metrics(cur_time, metrics, prev_time, prev_metrics):
     if time_delta <= 0:
         raise ValueError("Non-positive time delta")
 
+    summary = {}
+    output_lines = []
+
     for workload in sorted(metrics.keys()):
         workload_metrics = metrics[workload]
         prev_workload_metrics = prev_metrics.get(workload, {})
@@ -176,13 +152,13 @@ def print_metrics(cur_time, metrics, prev_time, prev_metrics):
             target_metrics = workload_metrics[target]
             prev_target_metrics = prev_workload_metrics.get(target, TargetMetrics())
 
-            print(f"\n{workload} -> {target}:")
+            output_lines.append(f"\n{workload} -> {target}:")
 
             total_requests = target_metrics.total_requests
             prev_total_requests = prev_target_metrics.total_requests
             new_requests = total_requests - prev_total_requests
 
-            # print(f"    prev {prev_total_requests}, total {total_requests}, new {new_requests} over {time_delta:.1f}s")
+            # output_lines.append(f"    prev {prev_total_requests}, total {total_requests}, new {new_requests} over {time_delta:.1f}s")
 
             request_rate = new_requests / time_delta
 
@@ -190,7 +166,9 @@ def print_metrics(cur_time, metrics, prev_time, prev_metrics):
 
             success_rate = (successes / total_requests * 100) if total_requests > 0 else 0.0
 
-            print(f"  %.1f req/s, %.1f%% overall success" % (request_rate, success_rate))
+            output_lines.append(f"  %.1f req/s, %.1f%% overall success" % (request_rate, success_rate))
+
+            summary[(workload, target)] = (request_rate, success_rate)
 
             for status in sorted(target_metrics.http_statuses.keys()):
                 prev_count = prev_target_metrics.http_statuses.get(status, 0)
@@ -198,26 +176,42 @@ def print_metrics(cur_time, metrics, prev_time, prev_metrics):
                 diff = current_count - prev_count
                 rate = diff / time_delta
 
-                pct = ((current_count * 100.0)/ total_requests) if total_requests > 0 else 0.0
+                # pct = ((current_count * 100.0)/ total_requests) if total_requests > 0 else 0.0
+                pct = ((diff * 100.0)/ new_requests) if new_requests > 0 else 0.0
 
-                print(f"    {status}: {pct:.1f}%, {rate:.1f}/s")
+                output_lines.append(f"    {status}: {pct:.1f}%, {rate:.1f}/s")
 
             # Latency buckets
             if total_requests > 0:
                 brackets = [ 0.5, 0.75, 0.9, 0.95, 0.99 ]
                 current_bracket = 0
 
-                print("\n  Latency:")
+                output_lines.append("\n  Latency:")
 
                 for le in sorted(target_metrics.latency_buckets.keys(), key=lambda x: float('inf') if x == '+Inf' else float(x)):
                     pct = target_metrics.latency_buckets[le] / total_requests
 
                     if pct >= brackets[current_bracket]:
-                        print("    P%d: %d ms" % (int(brackets[current_bracket]*100), int(float(le) if le != '+Inf' else 10000)))
+                        output_lines.append("    P%d: %d ms" % (int(brackets[current_bracket]*100), int(float(le) if le != '+Inf' else 10000)))
                         current_bracket += 1
 
                         if current_bracket >= len(brackets):
                             break
+
+    ( i2a_rps, i2a_success ) = summary.get(("ai-ingress", "ai-app.ai-app"), (0, 0))
+    ( a2o_rps, a2o_success ) = summary.get(("ai-app", "ollama.ollama"), (0, 0))
+
+    i2a_color = GREEN if i2a_success >= 99.0 else RED if i2a_success < 90.0 else GREY
+    a2o_color = GREEN if a2o_success >= 99.0 else RED if a2o_success < 90.0 else GREY
+
+    print("")
+    print("ingress -(   %4.1f RPS     )-> app -(   %4.1f RPS     )-> Ollama" %
+          (i2a_rps, a2o_rps))
+    print("ingress -( %s%5.1f%%%s success )-> app -( %s%5.1f%%%s success )-> Ollama" %
+          (i2a_color, i2a_success, RESET, a2o_color, a2o_success, RESET))
+    print("")
+    print("-------------------------------")
+    print("\n".join(output_lines))
 
 def main():
     prev_time = None
@@ -231,8 +225,8 @@ def main():
         now = time.localtime()
 
         current_metrics = {
-            "ai-proxy": get_metrics("ai-proxy", "ai-proxy"),
-            "ai-ingress": get_metrics("ai-ingress", "ai-proxy"),
+            "ai-app": get_metrics("ai-app", "ai-app"),
+            "ai-ingress": get_metrics("ai-ingress", "ai-app"),
         }
 
         subprocess.run("clear")

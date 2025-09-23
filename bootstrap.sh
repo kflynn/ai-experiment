@@ -14,14 +14,21 @@ k3d cluster create ai \
     --no-lb --k3s-arg --disable=traefik@server:0 \
     --volume $(pwd)/storage-dir:/tmp/storage-dir
 
-# If we have ai-proxy or ollama images in our local cache,
-# load them into the k3d cluster.
-IMAGES=$(docker images --format '{{.Repository}}:{{.Tag}}' \
-         | egrep 'ai-proxy|ollama')
+if [ -f images.tar ]; then
+    echo "Loading images from images.tar..."
+    k3d image import -c ai images.tar
+else
+    # If we have ai-proxy or ollama images in our local cache,
+    # load them into the k3d cluster.
+    IMAGES=$(docker images --format '{{.Repository}}:{{.Tag}}' \
+            | egrep 'ai-proxy|ollama' \
+            | grep latest \
+            | grep -v 'latest-')
 
-if [ -n "$IMAGES" ]; then
-    echo "Loading images into k3d cluster..."
-    k3d image import -c ai $IMAGES
+    if [ -n "$IMAGES" ]; then
+        echo "Loading images into k3d cluster..."
+        k3d image import -c ai $IMAGES
+    fi
 fi
 
 kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.3.0/standard-install.yaml
@@ -40,11 +47,18 @@ kubectl apply -f k8s/ollama-deployment.yaml
 
 kubectl rollout status -n ollama deploy
 
-kubectl create ns ai-proxy
-kubectl annotate ns ai-proxy "linkerd.io/inject=enabled"
+kubectl create ns ai-app
+kubectl annotate ns ai-app "linkerd.io/inject=enabled"
 
-kubectl apply -f k8s/ai-proxy.yaml
+kubectl apply -f k8s/ai-app.yaml
+kubectl apply -f k8s/ai-ingress.yaml
 
-kubectl rollout status -n ai-proxy deploy
+kubectl rollout status -n ai-app deploy
 
-kubectl get svc -n ai-proxy
+kubectl get svc -n ai-app
+
+# Enable error injection.
+
+# AI_INGRESS=$(kubectl get svc -n ai-app ai-ingress -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+
+# python tools/llamero.py --server $AI_INGRESS -E 503:20 -E 429:20

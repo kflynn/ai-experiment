@@ -3,7 +3,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: ai-ingress
-  namespace: ai-proxy
+  namespace: ai-app
   labels:
     app: ai-ingress
     version: v1.0
@@ -26,7 +26,7 @@ spec:
           name: http
         env:
         - name: PROXY_URL
-          value: ai-proxy.ai-proxy
+          value: ai-app.ai-app
         readinessProbe:
           httpGet:
             path: /ready
@@ -38,7 +38,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: ai-ingress
-  namespace: ai-proxy
+  namespace: ai-app
   labels:
     app: ai-ingress
 spec:
