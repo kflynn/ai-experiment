@@ -1,0 +1,122 @@
+# GoReleaser configuration for ai-proxy
+project_name: ai-proxy
+
+# Build configuration
+builds:
+  - id: ai-proxy
+    dir: proxy
+    main: ./main.go
+    binary: ai-proxy
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.Commit}}
+      - -X main.date={{.Date}}
+
+# Docker image configuration
+dockers:
+  - image_templates:
+      - "ghcr.io/kflynn/ai-proxy:{{ .Tag }}-amd64"
+      - "ghcr.io/kflynn/ai-proxy:latest-amd64"
+    dockerfile: proxy/Dockerfile
+    use: buildx
+    build_flag_templates:
+      - "--platform=linux/amd64"
+      - "--label=org.opencontainers.image.title={{.ProjectName}}"
+      - "--label=org.opencontainers.image.description=AI Proxy with error injection"
+      - "--label=org.opencontainers.image.url=https://github.com/kflynn/ai-laptop-llama"
+      - "--label=org.opencontainers.image.source=https://github.com/kflynn/ai-laptop-llama"
+      - "--label=org.opencontainers.image.version={{.Version}}"
+      - "--label=org.opencontainers.image.created={{.Date}}"
+      - "--label=org.opencontainers.image.revision={{.FullCommit}}"
+      - "--label=org.opencontainers.image.licenses=Apache-2.0"
+    extra_files:
+      - proxy/go.mod
+      - proxy/go.sum
+      - proxy/main.go
+
+  - image_templates:
+      - "ghcr.io/kflynn/ai-proxy:{{ .Tag }}-arm64"
+      - "ghcr.io/kflynn/ai-proxy:latest-arm64"
+    dockerfile: proxy/Dockerfile
+    use: buildx
+    build_flag_templates:
+      - "--platform=linux/arm64"
+      - "--label=org.opencontainers.image.title={{.ProjectName}}"
+      - "--label=org.opencontainers.image.description=AI Proxy with error injection"
+      - "--label=org.opencontainers.image.url=https://github.com/kflynn/ai-laptop-llama"
+      - "--label=org.opencontainers.image.source=https://github.com/kflynn/ai-laptop-llama"
+      - "--label=org.opencontainers.image.version={{.Version}}"
+      - "--label=org.opencontainers.image.created={{.Date}}"
+      - "--label=org.opencontainers.image.revision={{.FullCommit}}"
+      - "--label=org.opencontainers.image.licenses=Apache-2.0"
+    extra_files:
+      - proxy/go.mod
+      - proxy/go.sum
+      - proxy/main.go
+
+# Docker manifest for multi-arch images
+docker_manifests:
+  - name_template: "ghcr.io/kflynn/ai-proxy:{{ .Tag }}"
+    image_templates:
+      - "ghcr.io/kflynn/ai-proxy:{{ .Tag }}-amd64"
+      - "ghcr.io/kflynn/ai-proxy:{{ .Tag }}-arm64"
+
+  - name_template: "ghcr.io/kflynn/ai-proxy:latest"
+    image_templates:
+      - "ghcr.io/kflynn/ai-proxy:latest-amd64"
+      - "ghcr.io/kflynn/ai-proxy:latest-arm64"
+
+# Archive configuration
+archives:
+  - id: ai-proxy
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format: tar.gz
+    builds:
+      - ai-proxy
+
+# Checksum configuration
+checksum:
+  name_template: "checksums.txt"
+
+# Snapshot configuration (for builds without tags)
+snapshot:
+  name_template: "{{ incpatch .Version }}-next"
+
+# Changelog configuration
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+      - "Merge pull request"
+      - "Merge branch"
+
+# Release configuration
+release:
+  github:
+    owner: kflynn
+    name: ai-laptop-llama
+  draft: true
+  prerelease: auto
+  name_template: "{{.ProjectName}} {{.Version}}"
+  header: |
+    ## AI Proxy Release {{.Version}}
+
+    ### Changes
+  footer: |
+    ### Docker Images
+    Multi-arch images are available at:
+    - `ghcr.io/kflynn/ai-proxy:{{.Version}}`
+    - `ghcr.io/kflynn/ai-proxy:latest`
+
+    Supported architectures: amd64, arm64
