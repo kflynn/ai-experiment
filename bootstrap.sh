@@ -14,7 +14,15 @@ k3d cluster create ai \
     --no-lb --k3s-arg --disable=traefik@server:0 \
     --volume $(pwd)/storage-dir:/tmp/storage-dir
 
-k3d image load -c ai ghcr.io/kflynn/ai-proxy:latest
+# If we have ai-proxy or ollama images in our local cache,
+# load them into the k3d cluster.
+IMAGES=$(docker images --format '{{.Repository}}:{{.Tag}}' \
+         | egrep 'ai-proxy|ollama')
+
+if [ -n "$IMAGES" ]; then
+    echo "Loading images into k3d cluster..."
+    k3d image import -c ai $IMAGES
+fi
 
 kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.3.0/standard-install.yaml
 linkerd install --crds | kubectl apply -f -
