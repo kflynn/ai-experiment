@@ -20,16 +20,32 @@ import (
 type Config struct {
 	lock sync.RWMutex
 
-	Port       string
-	OllamaURL  string
-	ErrorRates map[int]float64 // status code -> error rate (0.0-1.0)
+	IngressMode bool
+	Port        string
+	TargetURL   string
+	ErrorRates  map[int]float64 // status code -> error rate (0.0-1.0)
 }
 
 func ConfigFromEnvironment() Config {
+	proxyURL := getEnvOrDefault("PROXY_URL", "")
+	targetURL := getEnvOrDefault("OLLAMA_URL", "http://ollama.ollama")
+
+	ingressMode := false
+	if proxyURL != "" {
+		ingressMode = true
+
+		if !strings.HasPrefix(proxyURL, "http://") && !strings.HasPrefix(proxyURL, "https://") {
+			proxyURL = "http://" + proxyURL
+		}
+
+		targetURL = proxyURL
+	}
+
 	return Config{
-		Port:       getEnvOrDefault("PORT", "8080"),
-		OllamaURL:  getEnvOrDefault("OLLAMA_URL", "http://ollama.ollama"),
-		ErrorRates: make(map[int]float64),
+		IngressMode: ingressMode,
+		Port:        getEnvOrDefault("PORT", "8080"),
+		TargetURL:   targetURL,
+		ErrorRates:  make(map[int]float64),
 	}
 }
 
@@ -172,6 +188,72 @@ func main() {
 
 	r := gin.Default()
 
+	if config.IngressMode {
+		log.Printf("Running in Ingress Mode: forwarding all requests to %s", config.TargetURL)
+		// Ingress mode: forward all requests to the target URL
+		r.Any("/*proxyPath", func(c *gin.Context) {
+			// If it's a health or readiness check, handle it directly
+			proxyPath := c.Param("proxyPath")
+			if c.Request.Method == "GET" && (proxyPath == "/health" || proxyPath == "/ready") {
+				switch proxyPath {
+				case "/health":
+					c.JSON(http.StatusOK, gin.H{"status": "ok"})
+					return
+				case "/ready":
+					c.JSON(http.StatusOK, gin.H{"status": "ready"})
+					return
+				}
+			}
+
+			// Construct the target URL
+			target := strings.TrimSuffix(config.TargetURL, "/") + c.Request.RequestURI
+
+			// Create a new request
+			req, err := http.NewRequest(c.Request.Method, target, c.Request.Body)
+			if err != nil {
+				log.Printf("Error creating request: %v", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
+				return
+			}
+
+			// Copy headers
+			for key, values := range c.Request.Header {
+				for _, value := range values {
+					req.Header.Add(key, value)
+				}
+			}
+
+			// Make the request
+			resp, err := standardClient.Do(req)
+			if err != nil {
+				log.Printf("Error forwarding request: %v", err)
+				c.JSON(http.StatusBadGateway, gin.H{"error": "Failed to reach target service"})
+				return
+			}
+			defer resp.Body.Close()
+
+			// Copy response headers
+			for key, values := range resp.Header {
+				for _, value := range values {
+					c.Header(key, value)
+				}
+			}
+
+			// Set status code and copy body
+			c.Status(resp.StatusCode)
+			io.Copy(c.Writer, resp.Body)
+		})
+
+		// Start the server in ingress mode
+		log.Printf("Starting AI ingress-mode proxy on port %s", config.Port)
+		if err := r.Run(":" + config.Port); err != nil {
+			log.Fatal("Failed to start server:", err)
+		}
+		return
+	}
+
+	// We're not in ingress mode. Deal with individual endpoints.
+
 	// Health check endpoint
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -197,7 +279,7 @@ func main() {
 	r.POST("/api/pull", handlePull(&config))
 
 	log.Printf("Starting AI proxy server on port %s", config.Port)
-	log.Printf("Proxying to: %s", config.OllamaURL)
+	log.Printf("Proxying to: %s", config.TargetURL)
 
 	if err := r.Run(":" + config.Port); err != nil {
 		log.Fatal("Failed to start server:", err)
@@ -306,7 +388,7 @@ func handleGeneration(config *Config) gin.HandlerFunc {
 		}
 
 		// Forward request to Ollama
-		response, err := forwardToOllama(config.OllamaURL, model, prompt)
+		response, err := forwardToOllama(config.TargetURL, model, prompt)
 		if err != nil {
 			log.Printf("Error forwarding to Ollama: %v", err)
 			log.Printf("Request completed: POST /api/%s/gen - 500 Internal Server Error", model)
@@ -375,7 +457,7 @@ func handleChatCompletions(config *Config) gin.HandlerFunc {
 		}
 
 		// Forward the request directly to Ollama
-		response, err := forwardChatCompletionToOllama(config.OllamaURL, &openaiReq)
+		response, err := forwardChatCompletionToOllama(config.TargetURL, &openaiReq)
 		if err != nil {
 			log.Printf("Error forwarding to Ollama: %v", err)
 			log.Printf("Request completed: POST /v1/chat/completions - 500 Internal Server Error")
@@ -399,7 +481,7 @@ func handleTags(config *Config) gin.HandlerFunc {
 		log.Printf("Request starting: GET /api/tags from %s", c.ClientIP())
 
 		// Forward request to Ollama (no error injection for management endpoints)
-		url := strings.TrimSuffix(config.OllamaURL, "/") + "/api/tags"
+		url := strings.TrimSuffix(config.TargetURL, "/") + "/api/tags"
 		req, err := http.NewRequest("GET", url, nil)
 		if err != nil {
 			log.Printf("Error creating request: %v", err)
@@ -430,7 +512,7 @@ func handlePull(config *Config) gin.HandlerFunc {
 		log.Printf("Request starting: POST /api/pull from %s", c.ClientIP())
 
 		// Forward request to Ollama with the same body (no error injection for management endpoints)
-		url := strings.TrimSuffix(config.OllamaURL, "/") + "/api/pull"
+		url := strings.TrimSuffix(config.TargetURL, "/") + "/api/pull"
 		req, err := http.NewRequest("POST", url, c.Request.Body)
 		if err != nil {
 			log.Printf("Error creating request: %v", err)

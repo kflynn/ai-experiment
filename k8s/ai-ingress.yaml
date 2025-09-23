@@ -1,0 +1,52 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-ingress
+  namespace: ai-proxy
+  labels:
+    app: ai-ingress
+    version: v1.0
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-ingress
+  template:
+    metadata:
+      labels:
+        app: ai-ingress
+    spec:
+      containers:
+      - name: ai-ingress
+        image: ghcr.io/kflynn/ai-proxy:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8080
+          name: http
+        env:
+        - name: PROXY_URL
+          value: ai-proxy.ai-proxy
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-ingress
+  namespace: ai-proxy
+  labels:
+    app: ai-ingress
+spec:
+  type: LoadBalancer
+  selector:
+    app: ai-ingress
+  ports:
+  - port: 80
+    targetPort: 8080
+    protocol: TCP
+    name: http

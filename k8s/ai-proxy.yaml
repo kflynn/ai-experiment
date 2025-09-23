@@ -8,7 +8,7 @@ metadata:
     app: ai-proxy
     version: v1.0
 spec:
-  replicas: 3
+  replicas: 1
   selector:
     matchLabels:
       app: ai-proxy
@@ -23,12 +23,7 @@ spec:
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
-          name: api
-        env:
-        - name: ERROR_RATE
-          value: "30"
-        - name: NOT_FOUND_RATE
-          value: "30"
+          name: http
         readinessProbe:
           httpGet:
             path: /ready
@@ -44,11 +39,11 @@ metadata:
   labels:
     app: ai-proxy
 spec:
-  type: LoadBalancer
+  type: ClusterIP
   selector:
     app: ai-proxy
   ports:
   - port: 80
     targetPort: 8080
     protocol: TCP
-    name: api
+    name: http
