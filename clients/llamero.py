@@ -372,7 +372,8 @@ def main():
     # Initialize OpenAI client for local server
     client = OpenAI(
         base_url=f"{base_url}/v1",
-        api_key="not-needed"  # Local servers often don't require real API keys
+        api_key="not-needed",  # Local servers often don't require real API keys
+        max_retries=0  # Disable automatic retries to see raw error behavior
     )
 
     # Prepare messages
