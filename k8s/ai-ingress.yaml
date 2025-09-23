@@ -19,7 +19,7 @@ spec:
     spec:
       containers:
       - name: ai-ingress
-        image: ghcr.io/kflynn/ai-proxy:latest
+        image: ghcr.io/kubecrash/ai-proxy:latest
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
