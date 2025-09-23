@@ -387,8 +387,20 @@ func handleGeneration(config *Config) gin.HandlerFunc {
 			return
 		}
 
-		// Forward request to Ollama
-		response, err := forwardToOllama(config.TargetURL, model, prompt)
+		// Prepare OpenAI-compatible request
+		openaiReq := OpenAIRequest{
+			Model: model,
+			Messages: []Message{
+				{
+					Role:    "user",
+					Content: prompt,
+				},
+			},
+			Stream: false,
+		}
+
+		// Forward the request directly to Ollama
+		response, err := forwardToOllama(config.TargetURL, &openaiReq)
 		if err != nil {
 			log.Printf("Error forwarding to Ollama: %v", err)
 			log.Printf("Request completed: POST /api/%s/gen - 500 Internal Server Error", model)
@@ -457,7 +469,7 @@ func handleChatCompletions(config *Config) gin.HandlerFunc {
 		}
 
 		// Forward the request directly to Ollama
-		response, err := forwardChatCompletionToOllama(config.TargetURL, &openaiReq)
+		response, err := forwardToOllama(config.TargetURL, &openaiReq)
 		if err != nil {
 			log.Printf("Error forwarding to Ollama: %v", err)
 			log.Printf("Request completed: POST /v1/chat/completions - 500 Internal Server Error")
@@ -605,53 +617,7 @@ func returnErrorByStatusCode(c *gin.Context, statusCode int) {
 	}
 }
 
-func forwardToOllama(ollamaURL, model, prompt string) (*OpenAIResponse, error) {
-	// Prepare OpenAI-compatible request
-	openaiReq := OpenAIRequest{
-		Model: model,
-		Messages: []Message{
-			{
-				Role:    "user",
-				Content: prompt,
-			},
-		},
-		Stream: false,
-	}
-
-	reqBody, err := json.Marshal(openaiReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	// Make request to Ollama
-	url := strings.TrimSuffix(ollamaURL, "/") + "/v1/chat/completions"
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(reqBody))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := standardClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to make request to Ollama: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("Ollama returned status %d: %s", resp.StatusCode, string(bodyBytes))
-	}
-
-	var openaiResp OpenAIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&openaiResp); err != nil {
-		return nil, fmt.Errorf("failed to decode Ollama response: %w", err)
-	}
-
-	return &openaiResp, nil
-}
-
-func forwardChatCompletionToOllama(ollamaURL string, openaiReq *OpenAIRequest) (*OpenAIResponse, error) {
+func forwardToOllama(ollamaURL string, openaiReq *OpenAIRequest) (*OpenAIResponse, error) {
 	// Forward the request directly to Ollama with the same format
 	reqBody, err := json.Marshal(openaiReq)
 	if err != nil {
