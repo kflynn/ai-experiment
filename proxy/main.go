@@ -400,15 +400,22 @@ func handleGeneration(config *Config) gin.HandlerFunc {
 		}
 
 		// Forward the request directly to Ollama
-		response, err := forwardToOllama(config.TargetURL, &openaiReq)
+		response, statusCode, err := forwardToOllama(config.TargetURL, &openaiReq)
+
 		if err != nil {
 			log.Printf("Error forwarding to Ollama: %v", err)
-			log.Printf("Request completed: POST /api/%s/gen - 500 Internal Server Error", model)
-			c.JSON(http.StatusInternalServerError, OpenAIError{
+
+			// Use the original status code from upstream instead of always 500
+			if statusCode == 0 {
+				statusCode = http.StatusInternalServerError // fallback for network errors
+			}
+
+			log.Printf("Request completed: POST /api/%s/gen - %d", model, statusCode)
+			c.JSON(statusCode, OpenAIError{
 				Error: ErrorDetails{
-					Message: "Internal server error",
+					Message: "Error from upstream server",
 					Type:    "server_error",
-					Code:    "internal_error",
+					Code:    "upstream_error",
 				},
 			})
 			return
@@ -466,18 +473,25 @@ func handleChatCompletions(config *Config) gin.HandlerFunc {
 		if shouldError, statusCode := config.ShouldReturnError(); shouldError {
 			log.Printf("Request completed: POST /v1/chat/completions - injected error %d", statusCode)
 			returnErrorByStatusCode(c, statusCode)
+			return
 		}
 
 		// Forward the request directly to Ollama
-		response, err := forwardToOllama(config.TargetURL, &openaiReq)
+		response, statusCode, err := forwardToOllama(config.TargetURL, &openaiReq)
 		if err != nil {
 			log.Printf("Error forwarding to Ollama: %v", err)
-			log.Printf("Request completed: POST /v1/chat/completions - 500 Internal Server Error")
-			c.JSON(http.StatusInternalServerError, OpenAIError{
+
+			// Use the original status code from upstream instead of always 500
+			if statusCode == 0 {
+				statusCode = http.StatusInternalServerError // fallback for network errors
+			}
+
+			log.Printf("Request completed: POST /v1/chat/completions - %d", statusCode)
+			c.JSON(statusCode, OpenAIError{
 				Error: ErrorDetails{
-					Message: "Internal server error",
+					Message: "Error from upstream server",
 					Type:    "server_error",
-					Code:    "internal_error",
+					Code:    "upstream_error",
 				},
 			})
 			return
@@ -617,37 +631,52 @@ func returnErrorByStatusCode(c *gin.Context, statusCode int) {
 	}
 }
 
-func forwardToOllama(ollamaURL string, openaiReq *OpenAIRequest) (*OpenAIResponse, error) {
+func forwardToOllama(ollamaURL string, openaiReq *OpenAIRequest) (*OpenAIResponse, int, error) {
 	// Forward the request directly to Ollama with the same format
 	reqBody, err := json.Marshal(openaiReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
+		return nil, 0, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
 	// Make request to Ollama
 	url := strings.TrimSuffix(ollamaURL, "/") + "/v1/chat/completions"
 	req, err := http.NewRequest("POST", url, bytes.NewBuffer(reqBody))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, 0, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := standardClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to make request to Ollama: %w", err)
+		return nil, 0, fmt.Errorf("failed to make request to Ollama: %w", err)
 	}
 	defer resp.Body.Close()
 
+	// Read response body for both success and error cases
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, resp.StatusCode, fmt.Errorf("failed to read response body: %w", err)
+	}
+
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("Ollama returned status %d: %s", resp.StatusCode, string(bodyBytes))
+		// For non-200 responses, try to parse as OpenAI error format
+		// If that fails, return a generic error with the original body
+		var openaiError OpenAIError
+		if json.Unmarshal(bodyBytes, &openaiError) == nil {
+			// Return the parsed error response with original status code
+			return nil, resp.StatusCode, fmt.Errorf("upstream error: %s", openaiError.Error.Message)
+		} else {
+			// Return raw response if we can't parse it as OpenAI error
+			return nil, resp.StatusCode, fmt.Errorf("upstream returned: %s", string(bodyBytes))
+		}
 	}
 
+	// Parse successful response
 	var openaiResp OpenAIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&openaiResp); err != nil {
-		return nil, fmt.Errorf("failed to decode Ollama response: %w", err)
+	if err := json.Unmarshal(bodyBytes, &openaiResp); err != nil {
+		return nil, resp.StatusCode, fmt.Errorf("failed to decode Ollama response: %w", err)
 	}
 
-	return &openaiResp, nil
+	return &openaiResp, resp.StatusCode, nil
 }
